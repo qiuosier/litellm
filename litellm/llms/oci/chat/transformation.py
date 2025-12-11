@@ -2,11 +2,13 @@ import base64
 import datetime
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Protocol, Tuple, Union
 from urllib.parse import urlparse
 
 import httpx
+import oci
 
 import litellm
 from litellm.litellm_core_utils.logging_utils import track_llm_api_timing
@@ -293,7 +295,7 @@ class OCIChatConfig(BaseConfig):
             OCIError: If signing fails
             ValueError: If HTTP method is unsupported
         """
-        oci_signer = optional_params.get("oci_signer")
+        oci_signer = self._get_oci_signer(optional_params)
         body = json.dumps(request_data).encode("utf-8")
         method = str(optional_params.get("method", "POST")).upper()
 
@@ -530,7 +532,7 @@ class OCIChatConfig(BaseConfig):
             ...     api_base="https://inference.generativeai.us-ashburn-1.oci.oraclecloud.com/..."
             ... )
         """
-        oci_signer = optional_params.get("oci_signer")
+        oci_signer = self._get_oci_signer(optional_params)
 
         # If a signer is provided, use it for request signing
         if oci_signer is not None:
@@ -538,6 +540,56 @@ class OCIChatConfig(BaseConfig):
 
         # Standard manual credential signing
         return self._sign_with_manual_credentials(headers, optional_params, request_data, api_base)
+
+    def _get_oci_signer(self, optional_params):
+        oci_signer = optional_params.get("oci_signer")
+        if oci_signer:
+            return oci_signer
+
+        # Try to get the OCI Auth settings from optional parameters or environment variables
+        oci_auth = optional_params.get("oci_auth", os.environ.get("OCI_IAM_TYPE"))
+        if not oci_auth:
+            return None
+        oci_auth = str(oci_auth).upper()
+
+        if oci_auth in ["SECURITY_TOKEN", "API_KEY"]:
+            oci_profile = optional_params.get(
+                "oci_profile", os.environ.get("OCI_CONFIG_PROFILE", "DEFAULT")
+            )
+            if not oci_profile:
+                raise EnvironmentError(
+                    "Please set environment variable OCI_CONFIG_PROFILE to a valid profile name."
+                )
+            config = oci.config.from_file(profile_name=oci_profile)
+
+            if oci_auth == "SECURITY_TOKEN":
+                return self._get_oci_security_token_signer(
+                    token_file=config["security_token_file"],
+                    key_file=config["key_file"],
+                )
+            else:
+                oci.config.validate_config(config)
+                return oci.signer.Signer(
+                    tenancy=config["tenancy"],
+                    user=config["user"],
+                    fingerprint=config["fingerprint"],
+                    private_key_file_location=config.get("key_file"),
+                    pass_phrase=config.get("pass_phrase"),
+                    private_key_content=config.get("key_content"),
+                )
+        elif oci_auth == "RESOURCE_PRINCIPAL":
+            return oci.auth.signers.get_resource_principals_signer()
+        elif oci_auth == "INSTANCE_PRINCIPAL":
+            return oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
+
+        return None
+
+    def _get_oci_security_token_signer(self, token_file, key_file):
+        with open(token_file, "r") as f:
+            token = f.read()
+        private_key = oci.signer.load_private_key_from_file(key_file)
+        signer = oci.auth.signers.SecurityTokenSigner(token, private_key)
+        return signer
 
     def validate_environment(
         self,
@@ -571,7 +623,7 @@ class OCIChatConfig(BaseConfig):
         Raises:
             Exception: If required parameters are missing or invalid
         """
-        oci_signer = optional_params.get("oci_signer")
+        oci_signer = self._get_oci_signer(optional_params)
         oci_region = optional_params.get("oci_region", "us-ashburn-1")
 
         # Determine api_base
@@ -802,7 +854,6 @@ class OCIChatConfig(BaseConfig):
             user_messages = [msg for msg in messages if msg.get("role") == "user"]
             if not user_messages:
                 raise Exception("No user message found for Cohere model")
-
 
             # Create Cohere-specific chat request
             chat_request = CohereChatRequest(
