@@ -4,6 +4,7 @@ Common helpers / utils across al OpenAI endpoints
 
 import hashlib
 import json
+import os
 import ssl
 from typing import Any, Dict, List, Literal, Optional, TYPE_CHECKING, Union
 
@@ -216,6 +217,7 @@ class BaseOpenAILLM:
                 shared_session=shared_session,
             ),
             follow_redirects=True,
+            auth=BaseOpenAILLM._get_auth(),
         )
 
     @staticmethod
@@ -229,4 +231,35 @@ class BaseOpenAILLM:
         return httpx.Client(
             verify=ssl_config,
             follow_redirects=True,
+            auth=BaseOpenAILLM._get_auth()
         )
+
+    @staticmethod
+    def _get_auth():
+        from oci_openai import (
+            OciSessionAuth,
+            OciResourcePrincipalAuth,
+            OciInstancePrincipalAuth,
+            OciUserPrincipalAuth,
+        )
+
+        oci_auth = os.environ["OCI_IAM_TYPE"]
+        if not oci_auth:
+            return None
+        oci_auth = oci_auth.upper()
+        if oci_auth in ["SECURITY_TOKEN", "API_KEY"]:
+            if "OCI_CONFIG_PROFILE" not in os.environ:
+                raise EnvironmentError(
+                    "Please set environment variable OCI_CONFIG_PROFILE to a valid profile name."
+                )
+            if oci_auth == "SECURITY_TOKEN":
+                return OciSessionAuth(profile_name=os.environ["OCI_CONFIG_PROFILE"])
+            else:
+                return OciUserPrincipalAuth(
+                    profile_name=os.environ["OCI_CONFIG_PROFILE"]
+                )
+        elif oci_auth == "RESOURCE_PRINCIPAL":
+            return OciResourcePrincipalAuth()
+        elif oci_auth == "INSTANCE_PRINCIPAL":
+            return OciInstancePrincipalAuth()
+        return None
