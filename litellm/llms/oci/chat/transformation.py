@@ -1281,7 +1281,7 @@ def adapt_messages_to_generic_oci_standard(
             if not isinstance(tool_call_id, str):
                 raise Exception("Prop `tool_call_id` is required and must be a string")
             if not isinstance(content, str):
-                raise Exception("Prop `content` is not a string")
+                content = ""
             new_messages.append(
                 adapt_messages_to_generic_oci_standard_tool_response(
                     role, tool_call_id, content
